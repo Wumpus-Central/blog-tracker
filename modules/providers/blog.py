@@ -8,6 +8,8 @@ from bs4 import BeautifulSoup
 from loguru import logger
 from pathlib import Path
 
+from modules.core.exceptions import GuardTriggeredError, RateLimitError, parse_retry_after
+
 ARTICLE_RE = re.compile(
     r'<article[^>]*class="[^"]*w-richtext[^"]*"[^>]*>(.*?)</article>',
     re.DOTALL,
@@ -113,15 +115,32 @@ class BlogProvider:
 
     def _fetch_rss(self):
         try:
-            rss_response = requests.get(self.RSS_URL, timeout=15).text
+            response = requests.get(self.RSS_URL, timeout=15)
+        except Exception as e:
+            raise RuntimeError(f"Blog RSS fetch failed: {e}") from e
+
+        if response.status_code == 429:
+            retry_after = parse_retry_after(response.headers.get("Retry-After"))
+            raise RateLimitError(
+                "Blog RSS fetch failed: HTTP 429",
+                retry_after=retry_after,
+            )
+
+        try:
+            response.raise_for_status()
         except Exception as e:
             raise RuntimeError(f"Blog RSS fetch failed: {e}") from e
 
         try:
-            rss_content = feedparser.parse(rss_response)
+            rss_content = feedparser.parse(response.text)
             batch = rss_content["entries"]
         except Exception as e:
             raise RuntimeError(f"Blog RSS parse failed: {e}") from e
+
+        if rss_content.get("bozo") and not batch:
+            raise RuntimeError(
+                f"Blog RSS parse failed (malformed feed): {rss_content.get('bozo_exception')}"
+            )
 
         logger.success(f"Fetched RSS feed with {len(batch)} items")
 
@@ -145,6 +164,12 @@ class BlogProvider:
 
         try:
             response = requests.get(link, timeout=15)
+            if response.status_code == 429:
+                retry_after = parse_retry_after(response.headers.get("Retry-After"))
+                delay = retry_after if retry_after is not None else CONTENT_FETCH_DELAY_SECONDS
+                logger.warning(f"HTTP 429 while fetching {link} — retrying in {delay:.1f}s")
+                time.sleep(delay)
+                response = requests.get(link, timeout=15)
             if response.status_code == 200:
                 match = ARTICLE_RE.search(response.text)
                 if match and match.group(1).strip():
@@ -176,7 +201,7 @@ class BlogProvider:
                 suspicious += 1
 
         if suspicious > mass_change_limit:
-            raise RuntimeError(
+            raise GuardTriggeredError(
                 f"Blog mass-change guard: {suspicious} added/updated posts exceeds "
                 f"limit {mass_change_limit} — aborting to prevent notification spam. "
                 f"Set BLOG_MASS_CHANGE_LIMIT to override."
@@ -184,7 +209,7 @@ class BlogProvider:
 
         extraction_fail_limit = self._extraction_fail_limit(refetch_attempts)
         if extraction_failures > extraction_fail_limit:
-            raise RuntimeError(
+            raise GuardTriggeredError(
                 f"Blog extraction guard: {extraction_failures} content extraction "
                 f"failures exceeds limit {extraction_fail_limit} — possible HTML "
                 f"structure change on Discord's side. "
