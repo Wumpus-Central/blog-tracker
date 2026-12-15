@@ -6,6 +6,8 @@ import hashlib
 from loguru import logger
 from pathlib import Path
 
+from modules.core.exceptions import RateLimitError, parse_retry_after
+
 IMG_TAG_RE = re.compile(r'<img[^>]*>', re.IGNORECASE)
 SRC_RE = re.compile(r'src="([^"]*)"', re.IGNORECASE)
 WIDTH_RE = re.compile(r'width="(\d+)"', re.IGNORECASE)
@@ -42,6 +44,12 @@ class ZendeskProvider:
             if response.status_code != 200:
                 if response.status_code == 404:
                     logger.debug(f"Pagination ended for {source} at page {page} (404).")
+                elif response.status_code == 429:
+                    retry_after = parse_retry_after(response.headers.get("Retry-After"))
+                    raise RateLimitError(
+                        f"Zendesk source '{source}' fetch failed: HTTP 429 on page {page}",
+                        retry_after=retry_after,
+                    )
                 else:
                     fetch_error = f"HTTP {response.status_code} on page {page}"
                     if page == 1:
@@ -72,7 +80,8 @@ class ZendeskProvider:
                     article.pop('vote_count', None)
                     article.pop('updated_at', None)
 
-                    body = article['body']
+                    body = article.get('body') or ''
+                    article['body'] = body
                     thumbnail_url = self._extract_thumbnail(body)
                     if thumbnail_url:
                         article['thumbnail_url'] = thumbnail_url
@@ -104,7 +113,7 @@ class ZendeskProvider:
         for article in articles:
             article_id = article['id']
             try:
-                body = article['body']
+                body = article.get('body') or ''
                 file_path = source_path / f"{article_id}.md"
                 with open(file_path, "w", encoding="utf-8") as file:
                     file.write(body)
@@ -113,12 +122,15 @@ class ZendeskProvider:
                 written += 1
             except Exception as e:
                 logger.error(f"Failed to write article {article_id}: {e}")
+                raise
 
         logger.success(f"Wrote {written}/{len(articles)} .md files for '{source}'.")
         return source
 
     @staticmethod
     def _extract_thumbnail(html):
+        if not html:
+            return None
         fallback = None
         for tag in IMG_TAG_RE.finditer(html):
             tag_text = tag.group(0)
