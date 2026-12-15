@@ -1,5 +1,7 @@
 from loguru import logger
 
+from modules.notifiers.embeds import MAX_DESCRIPTION_LEN, MAX_TITLE_LEN, truncate
+
 COLORS = {
     "ADDED": 0x57F287,
     "UPDATED": 0xFEE75C,
@@ -22,7 +24,7 @@ def create_blog_embed(action, entry, commit_url=None, source=None, line_stats=No
         logger.warning(f"Blog embed: unknown action '{action}', skipping.")
         return None
 
-    embed = {"title": title, "color": color}
+    embed = {"title": truncate(title, MAX_TITLE_LEN), "color": color}
 
     link = entry.get("link")
     if link:
@@ -30,7 +32,7 @@ def create_blog_embed(action, entry, commit_url=None, source=None, line_stats=No
 
     summary = entry.get("summary")
     if summary:
-        embed["description"] = summary
+        embed["description"] = truncate(summary, MAX_DESCRIPTION_LEN)
 
     media_thumbnail_url = entry.get("media_thumbnail_url")
     if media_thumbnail_url:

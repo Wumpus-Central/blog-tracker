@@ -1,6 +1,8 @@
 from datetime import datetime
 from loguru import logger
 
+from modules.notifiers.embeds import MAX_FIELD_VALUE_LEN, MAX_TITLE_LEN, truncate
+
 COLORS = {
     "ADDED": 0x57F287,
     "UPDATED": 0xFEE75C,
@@ -31,7 +33,7 @@ def create_zendesk_embed(action, entry, commit_url=None, source=None, line_stats
         logger.warning(f"Zendesk embed: unknown action '{action}', skipping.")
         return None
 
-    embed = {"title": title, "color": color}
+    embed = {"title": truncate(title, MAX_TITLE_LEN), "color": color}
 
     html_url = entry.get("html_url")
     if html_url:
@@ -69,7 +71,8 @@ def create_zendesk_embed(action, entry, commit_url=None, source=None, line_stats
 
     label_names = entry.get("label_names")
     if label_names:
-        fields.append({"name": "Labels", "value": ", ".join(label_names), "inline": False})
+        labels_value = truncate(", ".join(label_names), MAX_FIELD_VALUE_LEN)
+        fields.append({"name": "Labels", "value": labels_value, "inline": False})
 
     if fields:
         embed["fields"] = fields
