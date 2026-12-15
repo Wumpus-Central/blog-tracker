@@ -11,6 +11,7 @@ import modules.notifiers.discord as discord_notifier
 import modules.processors.line_stats as line_stats_module
 import modules.core.log_setup
 from modules.core.constants import ZENDESK_SOURCES, BLOG_SOURCE, PENDING_SOURCES
+from modules.core.exceptions import NonRetryableError, RateLimitError
 from modules.core.monitor import HealthMonitor, SourceStatus
 
 REPO_URL = "https://github.com/Wumpus-Central/blog-tracker"
@@ -39,13 +40,20 @@ class ScraperEngine:
                 result = fetch_fn()
                 self._attempt_counts[source_name] = attempt
                 return result
+            except NonRetryableError as e:
+                self._attempt_counts[source_name] = attempt
+                logger.error(f"[{source_name}] non-retryable error on attempt {attempt}: {e}")
+                raise
+            except RateLimitError as e:
+                last_error = e
+                delay = e.retry_after if e.retry_after is not None else 2 ** (attempt - 1)
             except Exception as e:
                 last_error = e
                 delay = 2 ** (attempt - 1)
             if attempt < MAX_FETCH_ATTEMPTS:
                 logger.warning(
                     f"[{source_name}] attempt {attempt}/{MAX_FETCH_ATTEMPTS} failed: {last_error} "
-                    f"— retrying in {delay}s..."
+                    f"— retrying in {delay:.1f}s..."
                 )
                 time.sleep(delay)
         self._attempt_counts[source_name] = MAX_FETCH_ATTEMPTS
@@ -86,7 +94,7 @@ class ScraperEngine:
                 else:
                     self.monitor.report(
                         source, SourceStatus.FAILED, 0, str(e),
-                        attempts=MAX_FETCH_ATTEMPTS,
+                        attempts=self._attempt_counts.get(source, MAX_FETCH_ATTEMPTS),
                     )
 
         if total_scraped > 0:
@@ -102,8 +110,9 @@ class ScraperEngine:
             articles = self.new_data.get(source, [])
             try:
                 self._zendesk.write(source, articles)
-            except Exception as e:
+            except Exception:
                 logger.exception(f"Failed to write source '{source}'")
+                raise
 
     def _archive_removed(self):
         logger.info("Archiving removed articles...")
@@ -111,8 +120,9 @@ class ScraperEngine:
             archiver.Archiver().process(
                 self.old_data, self.new_data, self.zendesk_sources, self.output_dir
             )
-        except Exception as e:
+        except Exception:
             logger.exception("Archiver failed")
+            raise
 
     def _fetch_blog(self):
         blog = blog_provider.BlogProvider()
@@ -131,15 +141,16 @@ class ScraperEngine:
         except Exception as e:
             self.monitor.report(
                 BLOG_SOURCE, SourceStatus.FAILED, 0, str(e),
-                attempts=MAX_FETCH_ATTEMPTS,
+                attempts=self._attempt_counts.get(BLOG_SOURCE, MAX_FETCH_ATTEMPTS),
             )
 
     def _write_blog(self):
         blog = blog_provider.BlogProvider()
         try:
             blog.write(self.new_data.get(BLOG_SOURCE, []))
-        except Exception as e:
+        except Exception:
             logger.exception("Failed to write blog posts")
+            raise
 
     def _get_diff(self):
         self.diff = differ.Differ().compute(
